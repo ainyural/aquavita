@@ -2,9 +2,8 @@ import logging
 
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from config import API_TOKEN, TZ
+from config import API_TOKEN
 
 logging.basicConfig(
     level=logging.INFO,
@@ -14,4 +13,3 @@ logger = logging.getLogger(__name__)
 
 bot = Bot(token=API_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
-scheduler = AsyncIOScheduler(timezone=TZ)

@@ -1,16 +1,15 @@
+import asyncio
 import logging
 import random
 from datetime import datetime, timedelta
 
-from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.date import DateTrigger
-
-from bot_instance import bot, scheduler
+from bot_instance import bot
 from config import TZ
 from database import delete_user
 from phrases import SUPPORT_PHRASES
 
 logger = logging.getLogger(__name__)
+_jobs: dict[str, asyncio.Task] = {}
 
 
 def calculate_water_plan(weight: int) -> tuple[int, int, int]:
@@ -43,12 +42,10 @@ async def send_reminder(chat_id: int, amount: int) -> None:
 
 
 def remove_user_jobs(user_id: int) -> None:
-    jobs_to_remove = [
-        job.id for job in scheduler.get_jobs()
-        if job.id.startswith(f"job_{user_id}")
-    ]
+    jobs_to_remove = [job_id for job_id in _jobs if job_id.startswith(f"job_{user_id}")]
     for job_id in jobs_to_remove:
-        scheduler.remove_job(job_id)
+        task = _jobs.pop(job_id)
+        task.cancel()
 
 
 def schedule_reminders_for_user(user_id: int, wake_str: str, sleep_str: str,
@@ -56,7 +53,7 @@ def schedule_reminders_for_user(user_id: int, wake_str: str, sleep_str: str,
     """
     Планирует уведомления:
     - Сегодня: равномерно от текущего момента (или wake_up) до sleep_time − 40 мин.
-    - Завтра и далее: ежедневные Cron-задачи (start_date = завтра, чтобы
+    - Завтра и далее: ежедневные задачи (start_date = завтра, чтобы
       избежать дублирования с однократными задачами на сегодня).
     """
     remove_user_jobs(user_id)
@@ -69,7 +66,7 @@ def schedule_reminders_for_user(user_id: int, wake_str: str, sleep_str: str,
     today = now.date()
     tomorrow = today + timedelta(days=1)
 
-    # ── СЕГОДНЯ (разовые DateTrigger-задачи) ─────────────────────────────────
+    # ── СЕГОДНЯ (разовые задачи) ─────────────────────────────────────────────
     today_start = datetime.combine(today, wake_t, tzinfo=TZ)
     today_end = datetime.combine(today, sleep_t, tzinfo=TZ)
     if today_end <= today_start:
@@ -83,7 +80,7 @@ def schedule_reminders_for_user(user_id: int, wake_str: str, sleep_str: str,
             active_today = end_today - start_today
             _schedule_one_shot_jobs(user_id, portion, start_today, active_today, count)
 
-    # ── СЛЕДУЮЩИЕ ДНИ (Cron-задачи, стартуют с завтра) ──────────────────────
+    # ── СЛЕДУЮЩИЕ ДНИ (ежедневные задачи, стартуют с завтра) ────────────────
     start_dt = datetime.combine(today, wake_t, tzinfo=TZ)
     end_dt = datetime.combine(today, sleep_t, tzinfo=TZ)
     if end_dt <= start_dt:
@@ -101,25 +98,13 @@ def _schedule_one_shot_jobs(user_id: int, portion: int,
                              count: int) -> None:
     if count == 1:
         run_time = start + active / 2
-        scheduler.add_job(
-            send_reminder,
-            trigger=DateTrigger(run_date=run_time),
-            args=[user_id, portion],
-            id=f"job_{user_id}_today_0",
-            replace_existing=True,
-        )
+        _add_one_shot_job(f"job_{user_id}_today_0", user_id, portion, run_time)
         logger.info(f"Сегодня для {user_id}: 1 уведомление в {run_time:%H:%M}")
     else:
         interval = active / (count - 1)
         for i in range(count):
             run_time = start + interval * i
-            scheduler.add_job(
-                send_reminder,
-                trigger=DateTrigger(run_date=run_time),
-                args=[user_id, portion],
-                id=f"job_{user_id}_today_{i}",
-                replace_existing=True,
-            )
+            _add_one_shot_job(f"job_{user_id}_today_{i}", user_id, portion, run_time)
         logger.info(f"Сегодня для {user_id}: {count} уведомлений")
 
 
@@ -128,33 +113,58 @@ def _schedule_cron_jobs(user_id: int, portion: int,
                         count: int, start_date) -> None:
     if count == 1:
         mid_time = start_dt + full_active / 2
-        scheduler.add_job(
-            send_reminder,
-            trigger=CronTrigger(
-                hour=mid_time.hour,
-                minute=mid_time.minute,
-                start_date=start_date,
-                timezone=TZ,
-            ),
-            args=[user_id, portion],
-            id=f"job_{user_id}_cron",
-            replace_existing=True,
-        )
-        logger.info(f"Для {user_id} Cron: {mid_time.hour:02d}:{mid_time.minute:02d}")
+        first_run = datetime.combine(start_date, mid_time.time(), tzinfo=TZ)
+        _add_daily_job(f"job_{user_id}_cron", user_id, portion, first_run)
+        logger.info(f"Для {user_id}: ежедневно в {mid_time.hour:02d}:{mid_time.minute:02d}")
     else:
         interval = full_active / (count - 1)
         for i in range(count):
             run_time = start_dt + interval * i
-            scheduler.add_job(
-                send_reminder,
-                trigger=CronTrigger(
-                    hour=run_time.hour,
-                    minute=run_time.minute,
-                    start_date=start_date,
-                    timezone=TZ,
-                ),
-                args=[user_id, portion],
-                id=f"job_{user_id}_cron_{i}",
-                replace_existing=True,
-            )
-        logger.info(f"Для {user_id} созданы {count} Cron-задач (с {start_date})")
+            first_run = datetime.combine(start_date, run_time.time(), tzinfo=TZ)
+            _add_daily_job(f"job_{user_id}_cron_{i}", user_id, portion, first_run)
+        logger.info(f"Для {user_id} созданы {count} ежедневных задач (с {start_date})")
+
+
+def _add_one_shot_job(job_id: str, user_id: int, portion: int, run_time: datetime) -> None:
+    _replace_job(job_id, _run_once(job_id, user_id, portion, run_time))
+
+
+def _add_daily_job(job_id: str, user_id: int, portion: int, first_run: datetime) -> None:
+    _replace_job(job_id, _run_daily(job_id, user_id, portion, first_run))
+
+
+def _replace_job(job_id: str, coroutine) -> None:
+    old_task = _jobs.pop(job_id, None)
+    if old_task:
+        old_task.cancel()
+    _jobs[job_id] = asyncio.create_task(coroutine)
+
+
+async def _run_once(job_id: str, user_id: int, portion: int, run_time: datetime) -> None:
+    try:
+        await _sleep_until(run_time)
+        await send_reminder(user_id, portion)
+    except asyncio.CancelledError:
+        raise
+    finally:
+        _jobs.pop(job_id, None)
+
+
+async def _run_daily(job_id: str, user_id: int, portion: int, first_run: datetime) -> None:
+    run_time = _next_daily_run(first_run)
+    while True:
+        await _sleep_until(run_time)
+        await send_reminder(user_id, portion)
+        run_time = _next_daily_run(run_time + timedelta(days=1))
+
+
+async def _sleep_until(run_time: datetime) -> None:
+    delay = max((run_time - datetime.now(tz=TZ)).total_seconds(), 0)
+    await asyncio.sleep(delay)
+
+
+def _next_daily_run(run_time: datetime) -> datetime:
+    now = datetime.now(tz=TZ)
+    while run_time <= now:
+        run_time += timedelta(days=1)
+    return run_time

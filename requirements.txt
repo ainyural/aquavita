@@ -1,2 +1,2 @@
-aiogram==3.27.0
-APScheduler==3.11.2
+aiogram==3.13.1
+python-dotenv==1.0.1

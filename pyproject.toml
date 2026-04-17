@@ -4,8 +4,8 @@ version = "0.1.0"
 description = "Telegram bot for personal water intake reminders."
 requires-python = ">=3.11"
 dependencies = [
-    "aiogram==3.27.0",
-    "APScheduler==3.11.2",
+    "aiogram==3.13.1",
+    "python-dotenv==1.0.1",
 ]
 
 [tool.pyright]

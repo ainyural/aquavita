@@ -1,7 +1,7 @@
 import asyncio
 import logging
 
-from bot_instance import bot, dp, logger, scheduler
+from bot_instance import bot, dp, logger
 from database import get_all_users, init_db
 from reminders import schedule_reminders_for_user
 
@@ -22,7 +22,6 @@ async def restore_schedules() -> None:
 
 async def main() -> None:
     await restore_schedules()
-    scheduler.start()
     logger.info("Бот запущен и готов к работе!")
     await dp.start_polling(bot)
 
