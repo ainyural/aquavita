@@ -22,6 +22,13 @@ cp .env.example .env
 python main.py
 ```
 
+## Запуск через Docker
+
+```bash
+docker build -t aquavita .
+docker run --env-file .env aquavita
+```
+
 ## Переменные окружения
 
 ```env
